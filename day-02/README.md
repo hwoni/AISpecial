@@ -88,11 +88,39 @@ assert scores.shape == (batch, heads, tokens, tokens)
 
 이번 저장에서는 원본 노트북 전체를 다시 검사하거나 실행하지 않았다. 아래 코드는 복습용 발췌이며 독립 실행 프로그램은 아니다.
 
+## 전체 Chapter 연결 흐름 (AI 보충)
+
+```mermaid
+flowchart TD
+ A[Ch1 Vector Space] --> B[Ch2 Dataset / Embedding]
+ B --> C[Ch3 Attention]
+ C --> D[Ch4 GPT Architecture]
+ D --> E[Ch5 Pretraining]
+ E --> F[사전학습 GPT]
+ F --> G[Ch6 Classification]
+ G --> H[LoRA 방식도 적용 가능]
+ F --> I[Ch7 SFT]
+ I --> J[Ch7 DPO]
+```
+
+
 ## Ch1 Vector Space
 
 개념: 단어의 의미를 숫자 벡터로 표현하고 Cosine Similarity로 방향의 유사도를 비교한다.
 
 Flow: GloVe 사전학습 벡터 로드 → 단어 유사도 → 유사 단어 검색 → 이질적인 단어 찾기.
+
+### 전체 흐름도 (AI 보충)
+
+```mermaid
+flowchart TD
+ A["run_gensim_tutorial()"] --> B["api.load: GloVe 단어 벡터"]
+ B --> C["similarity: 두 단어의 방향 비교"]
+ B --> D["most_similar: 가까운 단어 검색"]
+ B --> E["doesnt_match: 그룹 내 이질적인 단어 찾기"]
+```
+
+
 
 `run_gensim_tutorial()`, `similarity()`, `most_similar()`, `doesnt_match()`의 목적 이해. 원본 빈칸은 없다는 기존 집계.
 
@@ -101,6 +129,28 @@ Flow: GloVe 사전학습 벡터 로드 → 단어 유사도 → 유사 단어 �
 개념: Tokenizer는 문자열을 토큰 ID로 변환, Embedding은 ID를 학습 가능한 벡터로 변환. BPE는 빈번한 쌍 병합, WordPiece는 확률적 기준, Unigram은 후보 어휘를 줄이며 적합한 토큰 조합을 찾는다. 위치 정보는 학습 가능한 위치 임베딩, Sinusoidal Encoding, RoPE 등으로 표현.
 
 Flow: Text → Tokenizer → ID → Sliding Window → Input/Target → Dataset → DataLoader → Token + Position Embedding.
+
+### 전체 흐름도 (AI 보충)
+
+```mermaid
+flowchart TD
+ A["원본 Text"] --> B["tokenizer.encode: 토큰 ID"]
+ B --> C["GPTDatasetV1: Sliding Window"]
+ C --> D["Input: i부터 max_length개"]
+ C --> E["Target: i+1부터 max_length개"]
+ D --> F["Dataset: 같은 idx의 쌍 반환"]
+ E --> F
+ F --> G["DataLoader: Batch 구성"]
+ G --> H["Input IDs: B × T"]
+ G --> I["Target IDs: B × T"]
+ H --> J["Token Embedding: B × T × D"]
+ K["arange: 위치 0부터 T-1"] --> L["Position Embedding: T × D"]
+ J --> M["Broadcasting으로 더하기"]
+ L --> M
+ M --> N["Transformer 입력: B × T × D"]
+```
+
+
 
 ```python
 integers = tokenizer.encode(text, allowed_special={"<|endoftext|>"})
@@ -125,6 +175,52 @@ Input [10,20,30]의 Target은 [20,30,40]. Stride는 샘플 시작점 이동 간�
 개념: Q는 찾는 특징, K는 검색 대상의 특징, V는 전달할 정보. Linear는 Weight로 새 특징을 계산하고 view는 원소를 유지하며 Shape을 바꾼다.
 
 Flow: Input → Q/K/V → QK 내적 → Causal Mask → Scaling → Softmax → Dropout → V 가중합 → Context. Multi-Head에서는 Head 분리/결합 및 Output Projection 추가.
+
+### 전체 흐름도 (AI 보충)
+
+```mermaid
+flowchart TD
+ A["입력 x: B × T × d_in"] --> Q["W_query: Q"]
+ A --> K["W_key: K"]
+ A --> V["W_value: V"]
+ Q --> S["Q @ K transpose: B × T × T"]
+ K --> S
+ X["triu / register_buffer: 미래 위치 Mask"] --> M["masked_fill: -inf"]
+ S --> M
+ M --> N["Scaling: sqrt(d_out)로 나눔"]
+ N --> W["Softmax: Key 방향"]
+ W --> D["Dropout"]
+ D --> R["Attention Weight @ V"]
+ V --> R
+ R --> O["Context Vector: B × T × d_out"]
+```
+
+### Multi-Head 내부 Shape 흐름 (AI 보충 예시: H=12, D=64)
+
+```mermaid
+flowchart TD
+ A["x: B × T × 768"] --> B["Q/K/V Linear: 각각 B × T × 768"]
+ B --> C["view: B × T × 12 × 64"]
+ C --> D["transpose(1,2): B × 12 × T × 64"]
+ D --> E["Q @ K.transpose(2,3): B × 12 × T × T"]
+ E --> F["Mask / Scaling / Softmax / Dropout"]
+ D --> G["V: B × 12 × T × 64"]
+ F --> H["Weight @ V: B × 12 × T × 64"]
+ G --> H
+ H --> I["transpose(1,2): B × T × 12 × 64"]
+ I --> J["contiguous().view: B × T × 768"]
+ J --> K["out_proj: B × T × 768"]
+```
+
+```mermaid
+flowchart LR
+ A["Wrapper 입력 x"] --> B["CausalAttention head 1"]
+ A --> C["CausalAttention head 2"]
+ B --> D["torch.cat: 마지막 차원 결합"]
+ C --> D
+```
+
+Wrapper는 독립 CausalAttention 객체를 반복 생성한다. MultiHeadAttention은 Q/K/V 투영 후 특징 축을 나눠 Head별 계산을 수행한다. 두 실습은 전체 출력 차원 설정이 다를 수 있다.
 
 ### CausalAttention
 
@@ -173,6 +269,66 @@ Shape 예시 H=12,D=64: (B,T,768) → (B,T,12,64) → (B,12,T,64) → 점수 (B,
 개념: LayerNorm은 토큰별 정규화, GELU는 비선형성, FFN은 특징 가공, Residual은 입력 및 기울기 흐름 경로 보존.
 
 Flow: Token ID → Token + Position Embedding → Dropout → Transformer Blocks → Final Norm → Output Head → Logits → Generate.
+
+### 전체 흐름도 (AI 보충)
+
+```mermaid
+flowchart TD
+ A["Token IDs: B × T"] --> B["tok_emb: B × T × D"]
+ C["arange: 위치 ID"] --> D["pos_emb: T × D"]
+ B --> E["Token + Position Embedding"]
+ D --> E
+ E --> F["drop_emb"]
+ F --> G["trf_blocks: TransformerBlock 반복"]
+ G --> H["final_norm"]
+ H --> I["out_head: D → Vocabulary"]
+ I --> J["Logits: B × T × V"]
+ J --> K["generate_text_simple: 마지막 위치 선택"]
+ K --> L["argmax: 다음 토큰 ID"]
+ L --> M["cat: 기존 입력에 추가"]
+ M --> N["다음 생성 반복"]
+```
+
+### TransformerBlock 내부 흐름: Residual 두 번
+
+```mermaid
+flowchart TD
+ A["x: B × T × D"] --> B["norm1"]
+ B --> C["att: MultiHeadAttention"]
+ C --> D["drop_shortcut"]
+ A --> E["첫 Residual: x + shortcut"]
+ D --> E
+ E --> F["norm2"]
+ F --> G["ff: Linear D → 4D"]
+ G --> H["GELU"]
+ H --> I["Linear 4D → D"]
+ I --> J["drop_shortcut"]
+ E --> K["두 번째 Residual: x + shortcut"]
+ J --> K
+ K --> L["Block 출력: B × T × D"]
+```
+
+### LayerNorm / Generate 세부 흐름
+
+```mermaid
+flowchart TD
+ A["토큰별 특징 벡터"] --> B["mean / var: 마지막 차원"]
+ B --> C["평균 빼고 sqrt(var + eps)로 나눔"]
+ C --> D["scale 곱하고 shift 더함"]
+ D --> E["동일 Shape 출력"]
+```
+
+```mermaid
+flowchart TD
+ A["idx: B × T"] --> B["Context 범위로 자르기"]
+ B --> C["no_grad: model Forward"]
+ C --> D["logits[:, -1, :]: B × V"]
+ D --> E["argmax: B × 1"]
+ E --> F["cat: B × (T+1)"]
+ F --> G{"생성 횟수 완료?"}
+ G -->|아니오| B
+ G -->|예| H["생성 결과 반환"]
+```
 
 ```python
 # LayerNorm
@@ -242,6 +398,30 @@ idx = torch.cat((idx, idx_next), dim=1)
 
 Flow: Dataset → DataLoader → GPTModel → Optimizer → Forward/Loss → Backward → Step → Validation → 반복.
 
+### 전체 흐름도 (AI 보충)
+
+```mermaid
+flowchart TD
+ A["텍스트 / Train·Validation 분리"] --> B["Dataset / DataLoader"]
+ C["GPTModel + AdamW"] --> D["model.train"]
+ B --> D
+ D --> E["optimizer.zero_grad"]
+ E --> F["calc_loss_batch: Forward"]
+ F --> G["Logits flatten: B*T × V"]
+ H["Target flatten: B*T"] --> I["Cross Entropy"]
+ G --> I
+ I --> J["loss.backward: Gradient 계산"]
+ J --> K["optimizer.step: Weight 갱신"]
+ K --> L{"평가 시점?"}
+ L -->|예| M["eval + no_grad: Train/Val Loss 측정"]
+ M --> N{"학습 종료?"}
+ L -->|아니오| N
+ N -->|계속| D
+ N -->|종료| O["학습 결과 / 생성"]
+```
+
+
+
 ```python
 # calc_loss_batch
 logits = model(input_batch)
@@ -267,6 +447,26 @@ Logits (B,T,V)→(B*T,V), Target (B,T)→(B*T,). zero_grad는 Weight가 아니�
 개념: Padding은 짧은 입력 길이 맞추기, Truncation은 긴 입력 자르기, Freezing은 기존 Weight 학습 제한.
 
 Flow: SMS → 균형 조정/Label → Tokenization → Padding/Truncation → DataLoader → GPT 로드 → Freezing → Head 교체 → 일부 레이어 학습 → 분류.
+
+### 전체 흐름도 (AI 보충)
+
+```mermaid
+flowchart TD
+ A["SMS 데이터"] --> B["클래스 균형 / Label 0·1"]
+ B --> C["SpamDataset: tokenize"]
+ C --> D["Truncation + Padding"]
+ D --> E["DataLoader: B × T"]
+ F["사전학습 GPT"] --> G["requires_grad=False"]
+ G --> H["out_head 교체: 768 → 2"]
+ H --> I["마지막 TransformerBlock / final_norm 학습 허용"]
+ E --> J["Forward: B × T × 2"]
+ I --> J
+ J --> K["[:, -1, :]: B × 2"]
+ K --> L["Cross Entropy: Label과 비교"]
+ L --> M["학습 대상 Weight만 갱신"]
+```
+
+
 
 ```python
 # SpamDataset 핵심 표현
@@ -294,6 +494,24 @@ logits = model(input_batch)[:, -1, :]
 
 Flow: 사전학습 모델 → 분류 Head 교체 → Freezing → Linear 탐색 → LoRA 추가 → 출력 결합 → A/B 학습.
 
+### 전체 흐름도 (AI 보충)
+
+```mermaid
+flowchart TD
+ A["사전학습 GPT"] --> B["분류 Head 교체"]
+ B --> C["기존 파라미터 Freezing"]
+ C --> D["replace_linear_with_lora: Linear 탐색"]
+ D --> E["LinearWithLoRA"]
+ E --> F["기존 Linear: 고정"]
+ E --> G["LoRALayer: A와 B 학습"]
+ F --> H["두 출력 더하기"]
+ G --> H
+ H --> I["Loss / Backward"]
+ I --> J["LoRA A·B 갱신"]
+```
+
+
+
 ```python
 self.A = nn.Parameter(torch.empty(in_dim, rank))
 nn.init.kaiming_uniform_(self.A, a=math.sqrt(5))
@@ -313,6 +531,37 @@ Alpha와 Rank는 Hyperparameter. Target Modules는 참고. QLoRA는 Base Model�
 개념: 지시문(Instruction), 선택적 추가 Input, 모범 답변(Response)을 구성해 다음 토큰 예측으로 학습한다.
 
 Flow: Instruction/Input/Output → format_input → 답변 결합 → Tokenization → EOT/Padding → Input/Target Shift → Masking → DataLoader → Fine-tuning → 응답.
+
+### 전체 흐름도 (AI 보충)
+
+```mermaid
+flowchart TD
+ A["Instruction / Input / Output"] --> B["format_input: 지시문 구성"]
+ B --> C["InstructionDataset: 답변 결합 / tokenize"]
+ C --> D["custom_collate_fn: EOT 추가"]
+ D --> E["Padding: 동일 길이"]
+ E --> F["inputs = padded[:-1]"]
+ E --> G["targets = padded[1:]"]
+ G --> H["첫 EOT 유지, 추가 Padding은 -100"]
+ F --> I["DataLoader / GPT Forward"]
+ H --> J["Cross Entropy Loss"]
+ I --> J
+ J --> K["Backward / Weight 갱신"]
+ K --> L["응답 생성"]
+```
+
+### SFT 마스킹 상세 예시 (AI 보충)
+
+```mermaid
+flowchart TD
+ A["원본: 질문 10,20,30 / 답변 40,50"] --> B["EOT + 추가 Padding"]
+ B --> C["Input: 10,20,30,40,50,50256,50256"]
+ B --> D["Target: 20,30,40,50,50256,50256,50256"]
+ D --> E["현재 실습: 20,30,40,50,50256,-100,-100"]
+ E --> F["추가 Prompt Masking: -100,-100,40,50,50256,-100,-100"]
+ C --> G["입력 토큰은 유지"]
+ F --> H["답변과 EOT만 직접 Loss 계산"]
+```
 
 ```python
 # format_input
@@ -350,6 +599,44 @@ Prompt Masking은 Input의 질문/답변은 유지하고 Target의 질문 예측
 개념: 동일 질문의 Chosen/Rejected 선호 쌍을 직접 학습. Policy만 업데이트하고 Reference는 고정. 별도 Reward Model이나 PPO 불필요.
 
 Flow: Prompt+Chosen / Prompt+Rejected → Tokenization/Padding/Masking → 동일 Policy/Reference 모델 Forward → 로그 확률 4개 → 각 모델의 선호도 차이 → Policy-Reference 차이 → Loss → Policy 업데이트.
+
+### 전체 흐름도 (AI 보충)
+
+```mermaid
+flowchart TD
+ A["Prompt + Chosen"] --> P["Policy Model: 학습"]
+ B["Prompt + Rejected"] --> P
+ A --> R["Reference Model: 고정"]
+ B --> R
+ P --> PC["Policy Chosen logprob"]
+ P --> PR["Policy Rejected logprob"]
+ R --> RC["Reference Chosen logprob"]
+ R --> RR["Reference Rejected logprob"]
+ PC --> PD["model_logratios: Chosen - Rejected"]
+ PR --> PD
+ RC --> RD["reference_logratios: Chosen - Rejected"]
+ RR --> RD
+ PD --> L["logits = model - reference"]
+ RD --> L
+ L --> Z["Loss = -logsigmoid(beta * logits)"]
+ Z --> U["Policy Weight만 갱신"]
+```
+
+### DPO 로그 확률 계산 함수의 데이터 흐름
+
+```mermaid
+flowchart TD
+ A["모델 logits: B × T × V"] --> B["마지막 위치 제외: B × (T-1) × V"]
+ C["labels: B × T"] --> D["첫 위치 제외: B × (T-1)"]
+ B --> E["log_softmax: Vocabulary 축"]
+ D --> F["unsqueeze: B × (T-1) × 1"]
+ E --> G["gather: 실제 정답 토큰의 logprob"]
+ F --> G
+ G --> H["squeeze: B × (T-1)"]
+ I["Selection Mask: 필요한 위치"] --> J["Mask 적용 및 토큰별 집계"]
+ H --> J
+ J --> K["샘플별 로그 확률: B"]
+```
 
 ```python
 chosen_full_tokens = tokenizer.encode(
