@@ -2,7 +2,37 @@
 
 AI Specialist LLM 강의 Ch2~7 복습 노트. Ch2~4는 텍스트를 GPT의 다음 토큰 점수로 바꾸는 과정이고, Ch5~7은 데이터와 학습 목표를 바꿔 GPT를 사용하는 과정이다.
 
-## GPT 연산 흐름 · 텍스트에서 예측과 가중치 업데이트까지
+## GPT 사전학습 Flow · Ch5 Pretraining
+
+Train 배치 하나에서 **다음 토큰을 예측하고, 정답과 비교하고, 가중치를 업데이트하는 순서**다. 다음 배치부터는 업데이트된 가중치로 같은 연산을 수행한다.
+
+```mermaid
+flowchart TD
+    A["Train 텍스트 → 토큰화"] --> B["Dataset과 DataLoader<br/>입력 X와 한 칸 이동한 정답 Y"]
+    B --> C["Train 배치 하나 · optimizer.zero_grad()"]
+    C --> D["X → 토큰 임베딩 + 위치 임베딩 → Dropout"]
+    D --> E["LayerNorm → Causal Attention → Dropout → Residual Add"]
+    E --> F["LayerNorm → FFN: Linear → GELU → Linear<br/>→ Dropout → Residual Add"]
+    F --> G{"Transformer Block N개 완료?"}
+    G -->|다음 블록| E
+    G -->|완료| H["최종 LayerNorm → 출력층 → 다음 토큰 logits"]
+    B -->|정답 Y| I["모든 위치의 logits와 정답 Y → Cross-Entropy Loss"]
+    H --> I
+    I --> J["loss.backward() · 기울기 계산"]
+    J --> K["optimizer.step() · 가중치 업데이트"]
+    K --> L{"학습할 배치가 더 있나?"}
+    L -->|다음 배치 또는 다음 epoch| C
+    L -->|설정한 epoch 완료| M["학습 완료"]
+```
+
+- **입력과 정답.** 원문 토큰이 `[10, 20, 30, 40]`이면 `X = [10, 20, 30]`, `Y = [20, 30, 40]`이다. X는 모델을 통과하고, Y는 Cross-Entropy에서 각 입력 위치의 다음 토큰 정답으로 쓰인다.
+- **한 번의 Forward.** GPT-2 Small 실습에서는 Transformer Block 12개를 차례로 통과한다. 각 블록에서 Causal Attention은 토큰 간 문맥을 섞고, FFN은 토큰별 특징을 `D → 4D → D`로 바꾼다. GELU는 FFN의 두 Linear 사이에 있고, Attention의 Softmax는 토큰별 참조 가중치를 만든다.
+- **배치당 한 번의 업데이트.** 마지막 블록 뒤에 출력층이 `(B, T, V)` 형태의 logits를 만든다. Loss 계산 시 logits는 `(B*T, V)`, 정답은 `(B*T,)`로 편다. 그 뒤 `loss.backward()`가 기울기를 계산하고 `optimizer.step()`이 가중치를 업데이트한다. Train Set 전체를 한 바퀴 돌면 1 epoch다.
+- **Validation.** 학습 중 별도로 Forward와 Loss 계산을 수행해 성능을 확인한다. 이 단계에서는 가중치를 업데이트하지 않는다.
+
+[Ch5 Pretraining 노트북](llm_hands_on_/Chapter_5_Excercise_Pretraining.ipynb)
+
+## 참고 · 생성과 분류까지 포함한 GPT의 활용 흐름
 
 ```mermaid
 flowchart TD
