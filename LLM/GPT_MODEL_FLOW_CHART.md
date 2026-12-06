@@ -2,7 +2,35 @@
 
 AI Specialist LLM 강의 Ch2~7 복습 노트. Ch2~4는 텍스트를 GPT의 다음 토큰 점수로 바꾸는 과정이고, Ch5~7은 데이터와 학습 목표를 바꿔 GPT를 사용하는 과정이다.
 
-## 1. 전체 흐름
+## GPT 연산 흐름 · 텍스트에서 예측과 가중치 업데이트까지
+
+```mermaid
+flowchart TD
+    A["텍스트 → 토큰화 → 입력 ID (B, T)"] --> B["토큰 임베딩 + 위치 임베딩 → Dropout (B, T, D)"]
+    B --> C["블록 전반부 · LayerNorm → Causal Attention → Dropout → 입력 더하기"]
+    C --> D["블록 후반부 · LayerNorm → FFN → Dropout → 입력 더하기"]
+    D --> E{"Transformer Block N개를 모두 통과했나?"}
+    E -->|다음 블록| C
+    E -->|마지막 블록 완료| F["최종 LayerNorm → 특징 (B, T, D)"]
+    F --> G["언어 모델 출력층 · D → V"]
+    F --> H["분류용으로 교체한 출력층 · D → 2"]
+    G --> I["다음 토큰 학습 · 모든 위치의 점수와 정답 비교"]
+    G --> J["토큰 생성 · 마지막 위치의 점수로 한 토큰 선택"]
+    H --> K["스팸 분류 · 마지막 위치의 두 클래스 점수 사용"]
+    I --> L["Cross-Entropy Loss → backward() → optimizer.step()"]
+    K -->|분류 학습| L
+    K -->|분류 추론| M["점수가 높은 클래스 선택"]
+    L -->|다음 학습 배치| B
+    J -->|선택한 ID를 붙여 다음 토큰 생성| B
+```
+
+- **Attention 내부.** LayerNorm을 거친 입력에서 선형 투영으로 Q·K·V를 만든다. Head별로 Q와 K를 내적하고, 미래 위치 마스크와 스케일링을 적용한다. Softmax로 얻은 가중치에 Dropout을 적용한 뒤 V를 가중합한다. Head 결과를 합쳐 출력 투영을 한다. Softmax는 각 토큰 위치를 얼마나 참고할지 결정한다.
+- **FFN 내부.** 첫 번째 Linear로 특징을 `D → 4D`로 늘리고, **GELU**를 적용한 뒤 두 번째 Linear로 `4D → D`로 줄인다. GELU는 **Attention을 마친 뒤 FFN의 두 Linear 사이**에서 적용한다. 차원을 `D`로 돌려놓으면 원래 입력을 더하는 Residual Connection을 적용할 수 있다.
+- **블록 반복과 학습 반복.** 블록 `N`개는 **한 번의 Forward 안에서** 차례로 계산한다. GPT-2 Small 실습 설정에서는 `N=12`다. 학습 배치 하나가 모든 블록과 출력층을 통과한 뒤 Loss를 계산한다. `loss.backward()`는 기울기를 계산하고, `optimizer.step()`은 학습 가능한 가중치를 업데이트한다. 다음 배치에서는 업데이트된 가중치로 Forward를 다시 수행한다. Train Set 전체의 배치를 한 바퀴 돌면 1 epoch다.
+- **같은 본체에서 갈리는 두 출력.** 다음 토큰 예측용 GPT는 단어장 크기 `V`만큼 점수를 출력한다. 사전학습에서는 모든 위치의 점수를 채점하고, 생성에서는 마지막 위치의 점수로 다음 토큰을 고른다. Ch6 스팸 분류에서는 출력층을 두 클래스용으로 교체하고 마지막 위치의 점수를 사용한다. **어떤 일을 할지는 출력층과 학습 목표를 정할 때 결정한다.**
+- **평가와 추론.** Validation에서는 Forward와 평가용 Loss를 계산한다. 생성·분류 추론에서는 Forward로 예측을 얻는다. 가중치를 바꾸는 Backward와 Optimizer 단계는 학습 배치에서 수행한다.
+
+## 1. 챕터별 학습 흐름
 
 ```mermaid
 flowchart TD
