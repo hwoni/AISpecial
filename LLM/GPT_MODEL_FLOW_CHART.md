@@ -8,11 +8,11 @@ Train 배치 하나에서 **다음 토큰을 예측하고, 정답과 비교하�
 
 ```mermaid
 flowchart TD
-    A["Train 텍스트 → 토큰화"] --> B["Dataset과 DataLoader<br/>입력 X와 한 칸 이동한 정답 Y"]
+    A["Train 텍스트 → 토큰화"] --> B["Dataset과 DataLoader · 입력 X와 한 칸 이동한 정답 Y"]
     B --> C["Train 배치 하나 · optimizer.zero_grad()"]
     C --> D["X → 토큰 임베딩 + 위치 임베딩 → Dropout"]
     D --> E["LayerNorm → Causal Attention → Dropout → Residual Add"]
-    E --> F["LayerNorm → FFN: Linear → GELU → Linear<br/>→ Dropout → Residual Add"]
+    E --> F["LayerNorm → FFN: Linear → GELU → Linear · → Dropout → Residual Add"]
     F --> G{"Transformer Block N개 완료?"}
     G -->|다음 블록| E
     G -->|완료| H["최종 LayerNorm → 출력층 → 다음 토큰 logits"]
