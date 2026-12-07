@@ -258,3 +258,29 @@ GPTQ, QLoRA, Double Quantization, LLM.int8은 확인한 두 문제용 노트북�
 4. Weight-only는 Memory Traffic 및 전송 시간 절감이 핵심. 연산 가속과 별개로 추론 성능이 개선될 수 있다.
 
 오전 개념 강의 정리 완료. 오후 실습은 별도 기록.
+
+
+## 추가 강의: Llama.cpp Quantization (실제 구현 사례)
+
+앞에서 학습한 양자화 기술이 실제 모델 Format으로 사용되는 사례.
+
+| 계열 | Format 예시 | 기법 |
+|---|---|---|
+| Legacy block quant | Q4_0, Q5_0, Q8_0 | Symmetric, Scale |
+| Legacy block quant | Q4_1, Q5_1 | Asymmetric, Scale + Min |
+| K-quant | Q2_K, Q3_K, Q4_K, Q5_K, Q6_K | Mixed Precision 형식 및 Double Quantization 계열 (256 Weight Superblock, Scale/Min 압축) |
+| IQ / I-quant | IQ1, IQ2, IQ3, IQ4 | 입력 Activation 기반 중요도(imatrix), Codebook/VQ 등 |
+| Non-linear | IQ4_NL | 비등간격 양자화 |
+| Ternary | TQ1_0, TQ2_0 | Weight를 -1, 0, +1로 표현. 각각 Base-3 Packing, 2-bit Scalar Packing |
+| FP4 | MXFP4, NVFP4 | FP4 + Shared Scale |
+| Ultra-low-bit | Q1_0, Q2_0 | 강의 표의 1/2-bit Block Quant 분류 |
+
+I-quant의 Importance-aware 개념은 GPTQ와 관련되지만 GPTQ 알고리즘 자체와 동일하지는 않다.
+
+### 실제 Basic Lab 적용 Format
+- Q8_0, Q4_0, Q4_1, Q4_K, IQ4_NL, MXFP4.
+
+### 성능 분석 포인트
+- Double Quantization: Scale 저장 비용이 Weight당 0.5 bit에서 약 0.127 bit로 감소 (강의의 64 Weight / 256 Scale 예시).
+- Scale도 복원해야 하므로 추가 Dequantization 비용과 Memory Traffic 감소 효과를 비교해야 한다.
+- Format별 모델 크기, Runtime Memory, Weight 읽기 시간, 추론 속도, Perplexity 비교.
