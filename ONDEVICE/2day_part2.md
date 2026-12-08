@@ -30,19 +30,50 @@
 flowchart TD
     A[On-Device AI Optimization]
     A --> B[모델 자체 경량화]
-    A --> C[추론 중 메모리 최적화]
-    A --> D[추론 중 연산 최적화]
-    B --> B1[Quantization]
-    B --> B2[Pruning]
+    A --> C[추론 중 RAM 최적화]
+    A --> D[추론 중 실행 효율 최적화]
+
+    B --> B1[Weight Quantization]
+    B --> B2[Weight Pruning]
     B --> B3[Knowledge Distillation]
-    C --> C1[KV Cache Pruning]
-    C --> C2[KV Cache Quantization]
-    C --> C3[KV Cache 구조 및 접근 최적화]
-    D --> D1[Sparse Attention / MoE]
-    D --> D2[Speculative Decoding]
-    D --> D3[Kernel Fusion / FlashAttention]
-    D2 --> D4[EAGLE / DFlash / DSpark]
+    B1 --> B11[GPTQ / AWQ]
+    B2 --> B21[Magnitude / Wanda]
+    B2 --> B22[SparseGPT]
+    B3 --> B31[Response / Feature-based KD]
+
+    C --> C1[KV Cache]
+    C --> C2[Activation]
+    C1 --> C10[KV Cache Bytes 계산]
+    C1 --> C11[H2O / SnapKV]
+    C1 --> C12[KIVI / TurboQuant]
+    C1 --> C13[GQA / MLA]
+    C2 --> C21[Operator Fusion]
+    C2 --> C22[FlashAttention]
+    C2 --> C23[Patch-Based Inference]
+
+    D --> D1[Memory Traffic 최적화]
+    D --> D2[Compute 최적화]
+    D1 --> D11[Quest]
+    D1 --> D12[Speculative Decoding]
+    D12 --> D13[EAGLE / DFlash]
+    D12 --> D14[MTP / DSpark]
+    D2 --> D21[Sparse Attention / Longformer / BigBird / SpAtten]
+    D2 --> D22[MoE / Deja Vu]
+    D2 --> D23[Compiler / Kernel Fusion]
+
+    classDef practice fill:#174C91,stroke:#60A5FA,color:#FFFFFF,stroke-width:2px;
+    class B21,B31,C10,C11,D12,D13 practice;
 ```
+
+**파란색:** Day 2 AVD 3·4·5번 실습에서 직접 구현하는 항목. 나머지는 이론 분류이며 Day 1 Quantization은 색상 표시에서 제외한다.
+
+| RAM 저장 대상 | 데이터의 특징 | 대표 최적화 기술 |
+|---|---|---|
+| Weight | 모델 로딩 시 확보하는 파라미터 | Quantization, Pruning, KD |
+| KV Cache | Inference 중 생성되어 이전 Token의 K, V를 보관 | H2O, SnapKV, KIVI, GQA, MLA |
+| Activation | Layer Input/Output 및 중간 연산 데이터; 사용 후 해제 또는 재사용 | Operator Fusion, FlashAttention, Patch-Based Inference |
+
+KV Cache 및 Activation 최적화는 일반적으로 모델 Binary 크기를 바꾸지 않고 추론 중 RAM 사용량을 줄이는 방식이다. Memory Traffic 최적화는 RAM Capacity 감소와 구분한다.
 
 | 분류 | 핵심 질문 |
 |---|---|
