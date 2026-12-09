@@ -160,3 +160,121 @@ flowchart TD
 기존 임계값 기반 검출을 대체하거나 보완하기 위해 형태 기반 시계열 분석을 검토한다. 우선 Subsequence DTW와 Dilated Shapelet으로 비교적 단순하고 해석 가능한 PoC를 수행하고, 부족한 경우 Multi-scale 1D CNN으로 확장한다. 시간축 및 진폭 정규화 과정에서도 실제 성능 품질 정보를 잃지 않도록 원본 데이터를 보존한다.
 
 현재 후보 기술 및 개발 순서는 가설이며 실제 패턴 데이터와 정답 라벨을 이용한 검증이 필요하다.
+
+## 9. Shape-based Time Series Classification — 추가 검토 (2026-12-09)
+
+### 9.1 분류 문제 정의
+
+SSIM 그래프를 이미지로 변환하지 않고 원본 시계열 수치로 파형의 상대적인 형태를 학습하거나 비교한다. 기존 6개 패턴의 실제 정의는 아직 확정하지 않았으므로 아래는 기술 검토를 위한 예시이다.
+
+| 예시 파형 | 형태 | 예시 분류 |
+|---|---|---|
+| ▂▂▂▂▂▂▂▂ | 일정하게 유지 | Stable |
+| ▆▆▆▁▆▆▆▆ | 순간적으로 하락 후 복귀 | Dip |
+| ▂▂▂█▂▂▂▂ | 순간적으로 상승 후 복귀 | Spike |
+| ▆▆▆▁▁▁▆▆ | 하락 후 일정 시간 유지 및 복귀 | Valley / Plateau |
+| ▂▂██████ | 급상승 후 유지 | Step |
+| ▁▂▃▄▅▆▇█ | 지속적으로 증가 | Increasing Trend |
+| █▁█▁█▁█▁ | 주기적인 반복 | Periodic |
+| ▂▇▃█▁▅▂▆ | 불규칙한 변동 | Fluctuation |
+
+위 예시를 실제 프로젝트의 6개 클래스에 그대로 대응시키지 않는다. 형태가 유사하더라도 절대 SSIM, 깊이, 지속 시간에 따른 품질 차이는 유지한다.
+
+| Task | 목적 | Output | 라벨 필요 여부 |
+|---|---|---|---|
+| Classification | 사전에 정의한 유형으로 분류 | Class / Score | 지도학습은 필요 |
+| Detection | 긴 영상 내 부분 패턴 검출 | Class + Start/End + Score | 지도학습은 구간 라벨 필요 |
+| Clustering | 비슷한 파형 자동 그룹화 | Cluster ID / 대표 파형 | 필수 아님 |
+| Pattern Matching / Retrieval | 기존 패턴이나 이슈 중 유사 사례 검색 | Top-K + Distance + 위치 | 대표 template 또는 검색 대상 필요 |
+| Forecasting | 미래 SSIM 값 예측 | 미래 수치 | 현재 프로젝트의 주목적 아님 |
+
+### 9.2 추가 후보 알고리즘 및 라이브러리
+
+| 알고리즘 | 특징 | 프로젝트 적용 |
+|---|---|---|
+| DTW / Subsequence DTW | 시간축을 유연하게 정렬하여 거리 계산 | 대표 파형 매칭 및 구간 검색 |
+| Shapelet / RDST | 구별력 있는 국소 형태 및 다양한 dilation 활용 | 부분 파형 기반 분류 및 해석 |
+| MiniRocket | 다양한 고정 convolution으로 특징 추출 후 선형 분류 | 빠른 분류 baseline; 기본 구현은 동일 길이 입력을 전제로 검토 |
+| InceptionTime | 서로 다른 크기의 1D convolution kernel | 다양한 폭의 파형 분류 |
+| TimesNet | 주기 기반 2D 표현으로 변동 패턴 학습 | 반복성이 있는 복합 시계열 분류 후보 |
+| DTW 기반 Clustering / Embedding Clustering | 거리 또는 특징 벡터 기반 군집화 | 미정의 패턴 발굴 및 유사 이슈 그룹화 |
+
+MiniRocket, InceptionTime, TimesNet은 기본적으로 분류 후보이며 구간 시작/종료 검출 기능이 자동으로 제공되는 것은 아니다. Sliding window 또는 별도 detection head와 후처리가 필요하다.
+
+참고 저장소:
+
+- [thuml/Time-Series-Library](https://github.com/thuml/Time-Series-Library): PyTorch 기반 시계열 모델 구현 참고. Forecasting뿐 아니라 Classification, Imputation, Anomaly Detection도 제공한다. TimesNet 등 모델의 classification 경로를 참고한다.
+- [aeon](https://github.com/aeon-toolkit/aeon): 시계열 분류, 군집화, 거리 기반 알고리즘 및 Shapelet/MiniRocket 등 비교 실험에 활용할 후보.
+- [aeon Shapelet-based Classification 예제](https://www.aeon-toolkit.org/en/stable/examples/classification/shapelet_based.html): 부분 파형 기반 분류 참고.
+
+설치 및 실행 예시 (실제 프로젝트 환경에서 검증 전):
+
+```bash
+git clone https://github.com/thuml/Time-Series-Library.git
+cd Time-Series-Library
+pip install aeon
+```
+
+### 9.3 Classification 모델 구조 예시 (LSTM)
+
+기존 Data 실습의 Forecasting 모델에서 마지막 출력층을 변경하면 window 단위의 파형 분류 baseline을 구성할 수 있다. 예시는 SSIM 한 채널, 고정 길이 window, 6개 클래스이며, 정상/미정의 클래스 포함 여부에 따라 출력 차원을 변경한다.
+
+```python
+import torch.nn as nn
+
+class WaveformClassifier(nn.Module):
+    def __init__(self, input_size=1, hidden_size=64, num_classes=6):
+        super().__init__()
+        self.lstm = nn.LSTM(
+            input_size, hidden_size, num_layers=2, batch_first=True
+        )
+        self.linear = nn.Linear(hidden_size, num_classes)
+
+    def forward(self, x):
+        out, _ = self.lstm(x)        # (B, T, 64)
+        return self.linear(out[:, -1, :])  # (B, 6)
+
+# x: (B, T, 1), target: (B,) with dtype=torch.long
+# logits = model(x)
+# loss = nn.CrossEntropyLoss()(logits, target)
+# pred = logits.argmax(dim=1)
+```
+
+Forecasting은 미래 값을 예측하지만 Classification은 class별 logit을 출력한다. 위 LSTM은 고정 길이 입력을 가정하며 padding이 있는 가변 길이 입력은 실제 마지막 유효 시점 또는 packed sequence를 사용해야 한다. 코드 실행 및 정확도 검증은 아직 수행하지 않았다.
+
+### 9.4 유사 성능 이슈 검색 및 미정의 파형 발굴
+
+```mermaid
+flowchart TD
+ A["Video + SSIM + Timestamp"] --> B["Multi-scale Window / Candidate Segments"]
+ B --> C["Shape Normalization + Raw Quality Features"]
+ C --> D["Known Pattern Classification / Detection"]
+ C --> E["Time Series Embedding or DTW Distance"]
+ E --> F["Clustering: Unknown Pattern Candidates"]
+ E --> G["Top-K Similar Historical Cases"]
+ D --> H["Class + Start/End + Score"]
+ F --> I["Engineer Review / New Labels"]
+ G --> I
+ H --> J["Performance Analysis Report"]
+ I --> J
+ K["Optional: Perfetto / CPU / GPU / Frame Time"] --> J
+```
+
+- 기존 분석 사례의 SSIM 파형, 발생 시간, 시나리오, 분석 결과를 연결해 저장한다.
+- 신규 이슈 발생 시 유사한 부분 파형의 Top-K 사례를 제공한다. 미정의 패턴은 별도 후보로 표시하고 엔지니어가 검토한다.
+- Perfetto의 CPU/GPU, Memory, Frame Time 및 시스템 이벤트는 필요한 경우 별도 분석 근거로 연계한다.
+- 유사 파형은 동일 원인을 의미하지 않는다. SSIM만으로 CPU/GPU 병목이나 시스템 원인을 확정하지 않는다.
+- 검색 품질은 Recall@K 및 엔지니어의 유사 사례 판정으로 별도 검증한다.
+
+### 9.5 PoC 검토 우선순위 보완
+
+기존 6절의 검증 계획을 유지하고, 분류 baseline으로 MiniRocket 또는 LSTM을 추가 비교한다.
+
+1. 기존 Valley/Dip baseline과 실패 사례 수집
+2. Z-Normalized Subsequence DTW: 라벨이 적을 때 대표 파형 검색 및 검출
+3. Shapelet / RDST: 형태 기반 분류 및 부분 패턴 설명
+4. MiniRocket: 고정 길이 window에서 빠른 지도학습 분류 baseline
+5. Multi-scale 1D CNN / InceptionTime 또는 LSTM: 학습 기반 분류 및 필요한 경우 구간 검출로 확장
+6. DTW / Embedding Clustering 및 유사 사례 검색: 미정의 패턴 발굴
+
+TimesNet은 주기성이 강한 데이터에서 추가 비교할 후보로 유지한다. 위 순서는 실험 결과가 아니라 현재 데이터 특성을 가정한 검토 우선순위이며, 라벨 수와 검출 성능 및 실행 비용에 따라 변경한다.
