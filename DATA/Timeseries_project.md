@@ -278,3 +278,84 @@ flowchart TD
 6. DTW / Embedding Clustering 및 유사 사례 검색: 미정의 패턴 발굴
 
 TimesNet은 주기성이 강한 데이터에서 추가 비교할 후보로 유지한다. 위 순서는 실험 결과가 아니라 현재 데이터 특성을 가정한 검토 우선순위이며, 라벨 수와 검출 성능 및 실행 비용에 따라 변경한다.
+
+## 10. Time Series Foundation Models — Chronos & MOMENT (2026-12-09)
+
+사전 학습된 시계열 모델을 SSIM 파형의 특징 추출기로 활용할 수 있는지 검토한다. 기존 DTW, Shapelet, MiniRocket 및 Multi-scale 1D CNN의 PoC 계획은 유지한다.
+
+### 10.1 Amazon Chronos
+
+- [Chronos 공식 GitHub](https://github.com/amazon-science/chronos-forecasting)
+- [Classification / Embedding 관련 GitHub Discussion #476](https://github.com/amazon-science/chronos-forecasting/discussions/476)
+
+Chronos는 기본적으로 시계열 Forecasting을 목적으로 사전 학습된 모델이다. Chronos-2는 다변량 시계열 예측도 지원하며, `Chronos2Pipeline.embed`를 이용한 Embedding 추출을 분류에 활용할 수 있다. Classification과 Clustering은 별도 downstream 모델 또는 알고리즘이 필요하다. Chronos-3의 Classification 지원 및 Embedding API는 별도 확인 대상으로 남겨둔다.
+
+SSIM 적용 방안:
+
+- 사전 학습 Weight를 고정한 상태에서 후보 구간별 Embedding을 추출한다.
+- 유효 시점/패치에 대한 pooling으로 고정 차원 feature vector를 구성한다.
+- Linear classifier 또는 Logistic Regression으로 6가지 파형을 분류한다.
+- K-Means 등으로 미정의 패턴을 군집화하고 Cosine Similarity로 유사 사례를 검색한다.
+- Forecasting 학습으로 얻은 표현이 SSIM의 상대적 파형 구분에 적합한지 검증한다.
+
+### 10.2 MOMENT
+
+- [MOMENT 공식 GitHub](https://github.com/moment-timeseries-foundation-model/moment)
+
+MOMENT는 여러 시계열 분석 task를 지원하는 Foundation Model로, Classification head와 학습 예제를 제공한다. 사전 학습된 encoder를 고정하고 classification head를 학습하는 Linear Probing 또는 fine-tuning을 비교할 수 있다. 지원되는 입력 길이, padding/mask, normalization 및 pooling 방식은 사용 checkpoint와 구현 버전에 맞춰 확인한다.
+
+| 기능 | Chronos-2 | MOMENT |
+|---|---|---|
+| Pretrained Model | 지원 | 지원 |
+| Forecasting | 지원 | 지원 |
+| Classification | Embedding + 별도 classifier | Classification head 및 학습 예제 |
+| Embedding | 지원 | 지원 |
+| Clustering / Retrieval | 별도 구현 | 별도 구현 |
+| Anomaly Detection | 별도 분석 로직 필요 | Reconstruction 기반 적용 예제 |
+| Imputation | 주목적 아님 | 지원 |
+
+Classification head가 제공되더라도 실제 SSIM 6개 클래스에 대한 학습 및 검증은 필요하다. 사전 학습 모델이 높이, 진폭, 폭 차이에 자동으로 불변성을 갖는다고 가정하지 않는다.
+
+### 10.3 Proposed Foundation Model Pipeline
+
+```mermaid
+flowchart TD
+ A["SSIM + Timestamp"] --> B["Candidate Segments / Multi-scale Windows"]
+ B --> C["Time Alignment + Normalization"]
+ C --> D["Pretrained Chronos-2 / MOMENT Encoder"]
+ D --> E["Embedding + Masked Pooling"]
+ E --> F["Classification Head"]
+ E --> G["Clustering"]
+ E --> H["Similarity Search"]
+ F --> I["Known Pattern Class + Score"]
+ G --> J["Unknown Pattern Candidates"]
+ H --> K["Top-K Similar Historical Cases"]
+ B --> L["Start/End Time + Raw SSIM Quality Features"]
+ L --> M["Detection / Quality Report"]
+ I --> M
+ J --> M
+ K --> M
+```
+
+전체 window 분류만으로 정확한 시작/종료 위치가 보장되지는 않는다. 후보 구간 생성, sliding window, 별도 detection head 및 후처리를 통해 구간 검출 정확도를 평가한다.
+
+### 10.4 비교 검증 계획
+
+| 후보 | 검증 목적 |
+|---|---|
+| Z-Normalized Subsequence DTW | 소량 라벨 및 대표 파형 기반 검색/검출 |
+| Shapelet / RDST | 해석 가능한 부분 패턴 분류 |
+| MiniRocket | 빠른 지도학습 분류 baseline |
+| MOMENT | 사전 학습 encoder + Classification head |
+| Chronos-2 | 사전 학습 Embedding + 별도 classifier |
+| Multi-scale 1D CNN / InceptionTime | SSIM에 특화된 학습 기반 분류/검출 |
+
+Foundation Model 후보 중에서는 Classification 구현이 제공되는 MOMENT를 우선 검토하고 Chronos-2를 비교한다. 전체 개발 순서를 확정하는 것은 아니며 기존 6절 및 9.5절 PoC와 병행할 수 있다.
+
+- 동일한 원본 영상 단위의 Train/Validation/Test split을 사용해 비교한다.
+- 라벨 수에 따른 macro F1, class별 Recall, temporal IoU, Recall@K를 task별로 측정한다.
+- 높이/진폭, 패턴 폭, FPS 및 영상 길이 변화에 따른 성능을 평가한다.
+- Embedding 추출 및 분류에 필요한 처리 시간, 메모리, 모델 크기도 비교한다.
+- 정규화 전의 SSIM 절대값 및 실제 지속 시간을 별도 품질 feature로 보존한다.
+
+현재는 기술 후보 조사 단계이며, SSIM 데이터에서의 모델 정확도, 실행 비용 및 실제 API 호환성은 검증 전이다.
