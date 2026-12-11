@@ -2,7 +2,7 @@
 
 AI Specialist 인증시험 대비 · 2026-12-11
 
-실제 기출이 아닌 실습 기반 예상문제. Chapter 1 제외. 모든 빈칸(____ 및 YOUR CODE HERE)을 완성한다. 각 번호는 소문제이며 같은 번호의 연속 빈칸은 함께 채운다. 문제마다 독립적으로 실행할 수 있도록 구성했으며 Q8은 제공 모델을 가정한다. 일부 실습을 작은 텐서로 변형했다. 정답은 하단에 접어 두었다. 코드는 실제 환경에서 실행 검증하지 않았다.
+실제 기출이 아닌 실습 기반 예상문제. Chapter 1 제외. 모든 빈칸(____ 및 YOUR CODE HERE)을 완성한다. 각 번호는 소문제이며 같은 번호의 연속 빈칸은 함께 채운다. 총 17문제, 소문제 118개. 문제별 독립 실행을 원칙으로 하며 Q8은 제공 모델, Q11은 실습 유틸리티, Q17은 제공 DPO 함수를 가정한다. 일부 실습을 작은 텐서로 변형했다. 정답은 하단에 접어 두었다. 코드는 실제 환경에서 실행 검증하지 않았다.
 
 공식 범위: 모델 주요 layer 및 Tensor 흐름, 학습 대상 및 과정, 데이터 구성. [인증시험 안내](../README.md) · [Day 1](day-01/README.md) · [Day 2](day-02/README.md) · [실습 원본](llm_hands_on_/)
 
@@ -362,6 +362,215 @@ def compute_dpo_loss(pc,pr,rc,rr,beta):
     reference_ratio = ____  # J-9
     return ____  # J-10: 평균 DPO loss
 assert torch.allclose(compute_dpo_loss(*[torch.zeros(2)]*4,0.1),torch.tensor(0.6931472))
+```
+
+## Q11. Train / Validation DataLoader
+
+**범위:** Chapter 5 | **소문제:** 5개
+
+**요구사항:** 원문을 먼저 90:10으로 분리한다. 학습은 shuffle/drop_last=True, 검증은 False. 제공된 실습 유틸리티를 사용한다.
+
+```python
+from previous_chapters import create_dataloader_v1
+text = "A short sentence. " * 500
+ratio = 0.9
+split = ____ # K-1
+train_text = ____ # K-2
+val_text = ____ # K-3
+train_loader = ____ # K-4: batch_size=2, max_length=16, stride=16
+val_loader = ____ # K-5: 동일 크기, 검증 설정
+assert len(train_text)+len(val_text)==len(text)
+```
+
+## Q12. Evaluation / Average Loss / Perplexity
+
+**범위:** Chapter 5 | **소문제:** 7개
+
+**요구사항:** 고정 크기 배치의 평균 loss를 계산한다. 평가 후 train 모드 복귀. PPL은 개념 복습용 확장.
+
+```python
+import math
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+def calc_loss_loader(loader,model,num_batches=None):
+    if len(loader)==0:
+        return float("nan")
+    n = ____ # L-1: None이면 전체, 아니면 최대 loader 길이
+    assert n>0
+    total=0.
+    for i,(x,y) in enumerate(loader):
+        if i>=n: break
+        loss=F.cross_entropy(model(x).flatten(0,1),y.flatten())
+        total += ____ # L-2: scalar
+    return ____ # L-3
+def evaluate(model,loader):
+    ____ # L-4
+    with ____: # L-5
+        loss=calc_loss_loader(loader,model)
+    ____ # L-6
+    ppl=____ # L-7
+    return loss,ppl
+m=nn.Sequential(nn.Embedding(10,4),nn.Linear(4,10))
+loader=[(torch.zeros(2,3,dtype=torch.long),torch.ones(2,3,dtype=torch.long))]
+assert evaluate(m,loader)[1]>=1
+```
+
+## Q13. Checkpoint / Token Conversion / Inference
+
+**범위:** Chapter 5 | **소문제:** 6개
+
+**요구사항:** state_dict 저장 및 CPU 로드. 단일 문장 배치 차원 추가/제거. gradient 없이 추론.
+
+```python
+import tempfile
+from pathlib import Path
+import torch
+import torch.nn as nn
+import tiktoken
+tokenizer=tiktoken.get_encoding("gpt2")
+def text_to_ids(text):
+    ids=tokenizer.encode(text)
+    return ____ # M-1: (1,T)
+def ids_to_text(ids):
+    return ____ # M-2
+def make_model():
+    return nn.Sequential(nn.Embedding(50257,4),nn.Linear(4,50257))
+m=make_model()
+with tempfile.TemporaryDirectory() as d:
+    path=Path(d)/"model.pth"
+    ____ # M-3: 저장
+    restored=make_model()
+    ____ # M-4: map_location="cpu", weights_only=True
+    ____ # M-5: 평가 모드
+    x=text_to_ids("Hello")
+    with ____: # M-6
+        logits=restored(x)
+    assert logits.shape[-1]==50257
+    assert ids_to_text(x)=="Hello"
+```
+
+## Q14. Classification Data Balance / Accuracy
+
+**범위:** Chapter 6 | **소문제:** 6개
+
+**요구사항:** ham을 spam 개수만큼 undersampling. ham=0, spam=1. 마지막 토큰 logits 기준 정확도.
+
+```python
+import pandas as pd
+import torch
+def balance(df):
+    spam=df[df["Label"]=="spam"]
+    ham=df[df["Label"]=="ham"]
+    sampled=____ # N-1: random_state=123, 비복원
+    result=____ # N-2: 두 그룹 결합
+    result["Label"]=____ # N-3
+    return result
+def accuracy(model,loader):
+    model.eval()
+    correct,total=0,0
+    with torch.no_grad():
+        for x,y in loader:
+            logits=model(x)
+            preds=____ # N-4
+            correct+=____ # N-5
+            total+=____ # N-6
+    return correct/total
+df=pd.DataFrame({"Label":["ham","ham","ham","spam"],"Text":["a","b","c","d"]})
+assert balance(df)["Label"].value_counts().to_dict()=={0:1,1:1}
+```
+
+## Q15. Instruction Dataset / Prompt Formatting
+
+**범위:** Chapter 7 SFT | **소문제:** 6개
+
+**요구사항:** instruction, 비어 있지 않은 input, response를 합쳐 전체 텍스트를 토큰화한다.
+
+```python
+import tiktoken
+from torch.utils.data import Dataset
+def format_input(entry):
+    instruction="### Instruction:\n"+____ # O-1
+    input_text=____ # O-2: input이 있으면 "\n\n### Input:\n" 추가
+    return instruction+input_text
+class InstructionDataset(Dataset):
+    def __init__(self,data,tokenizer):
+        self.encoded_texts=[]
+        for entry in data:
+            prompt=____ # O-3
+            response="\n\n### Response:\n"+____ # O-4
+            full_text=____ # O-5
+            self.encoded_texts.append(____) # O-6
+    def __getitem__(self,index):
+        return self.encoded_texts[index]
+    def __len__(self):
+        return len(self.encoded_texts)
+tok=tiktoken.get_encoding("gpt2")
+ds=InstructionDataset([{"instruction":"Say hi","input":"","output":"Hi"}],tok)
+assert tok.decode(ds[0]).endswith("### Response:\nHi")
+```
+
+## Q16. Preference Dataset / Response Mask
+
+**범위:** Chapter 7 DPO | **소문제:** 5개
+
+**요구사항:** 동일 prompt에 chosen/rejected를 붙여 공통 padding. 변형 문제로 토큰 경계는 이미 제공되며 EOS는 추가하지 않는다. 응답만 mask=True.
+
+```python
+import torch
+def collate_preferences(batch,pad=50256):
+    n=max(len(e["prompt"])+max(len(e["chosen"]),len(e["rejected"])) for e in batch)
+    result={"chosen":[],"rejected":[],"chosen_mask":[],"rejected_mask":[]}
+    for e in batch:
+        prompt=e["prompt"]
+        for key in ("chosen","rejected"):
+            seq=____ # P-1
+            pad_count=____ # P-2
+            padded=____ # P-3
+            mask=____ # P-4: prompt/padding=False, response=True
+            result[key].append(torch.tensor(padded,dtype=torch.long))
+            result[key+"_mask"].append(torch.tensor(mask,dtype=torch.bool))
+    return {k: ____ for k,v in result.items()} # P-5
+b=collate_preferences([{"prompt":[1,2],"chosen":[3,4],"rejected":[5]}])
+assert b["rejected"].tolist()==[[1,2,5,50256]]
+assert b["rejected_mask"].tolist()==[[False,False,True,False]]
+```
+
+## Q17. DPO Policy / Reference Training
+
+**범위:** Chapter 7 DPO | **소문제:** 8개
+
+**요구사항:** 동일 초기 가중치, reference 동결 및 no_grad. compute_logprobs와 compute_dpo_loss는 Q10 완성 함수가 제공된다고 가정한다.
+
+```python
+import torch
+import torch.nn as nn
+def setup(policy,reference):
+    ____ # Q-1: policy 가중치를 reference로 복사
+    reference.eval()
+    for p in reference.parameters():
+        ____ # Q-2
+    return ____ # Q-3: policy AdamW lr=5e-6
+def loss_batch(batch,policy,reference,beta):
+    c,r=batch["chosen"],batch["rejected"]
+    cm,rm=batch["chosen_mask"],batch["rejected_mask"]
+    pc=____ # Q-4
+    pr=____ # Q-5
+    with ____: # Q-6
+        rc=compute_logprobs(reference(c),c,cm)
+        rr=compute_logprobs(reference(r),r,rm)
+    return ____ # Q-7
+def train_step(batch,policy,reference,optimizer,beta=0.1):
+    policy.train()
+    optimizer.zero_grad()
+    loss=loss_batch(batch,policy,reference,beta)
+    # Q-8: backward 및 update
+    ### YOUR CODE HERE ###
+    return loss.item()
+policy=nn.Sequential(nn.Embedding(10,4),nn.Linear(4,10))
+reference=nn.Sequential(nn.Embedding(10,4),nn.Linear(4,10))
+optimizer=setup(policy,reference)
+assert all(not p.requires_grad for p in reference.parameters())
 ```
 
 ## Answer Key
@@ -868,6 +1077,299 @@ J-10.
 
 </details>
 
+<details>
+<summary>Q11. Train / Validation DataLoader 정답</summary>
+
+K-1.
+
+```python
+int(len(text)*ratio)
+```
+
+K-2.
+
+```python
+text[:split]
+```
+
+K-3.
+
+```python
+text[split:]
+```
+
+K-4.
+
+```python
+create_dataloader_v1(train_text,batch_size=2,max_length=16,stride=16,shuffle=True,drop_last=True)
+```
+
+K-5.
+
+```python
+create_dataloader_v1(val_text,batch_size=2,max_length=16,stride=16,shuffle=False,drop_last=False)
+```
+
+</details>
+
+<details>
+<summary>Q12. Evaluation / Average Loss / Perplexity 정답</summary>
+
+L-1.
+
+```python
+len(loader) if num_batches is None else min(num_batches,len(loader))
+```
+
+L-2.
+
+```python
+loss.item()
+```
+
+L-3.
+
+```python
+total/n
+```
+
+L-4.
+
+```python
+model.eval()
+```
+
+L-5.
+
+```python
+torch.no_grad()
+```
+
+L-6.
+
+```python
+model.train()
+```
+
+L-7.
+
+```python
+math.exp(loss)
+```
+
+</details>
+
+<details>
+<summary>Q13. Checkpoint / Token Conversion / Inference 정답</summary>
+
+M-1.
+
+```python
+torch.tensor(ids).unsqueeze(0)
+```
+
+M-2.
+
+```python
+tokenizer.decode(ids.squeeze(0).tolist())
+```
+
+M-3.
+
+```python
+torch.save(m.state_dict(),path)
+```
+
+M-4.
+
+```python
+restored.load_state_dict(torch.load(path,map_location='cpu',weights_only=True))
+```
+
+M-5.
+
+```python
+restored.eval()
+```
+
+M-6.
+
+```python
+torch.no_grad()
+```
+
+</details>
+
+<details>
+<summary>Q14. Classification Data Balance / Accuracy 정답</summary>
+
+N-1.
+
+```python
+ham.sample(n=len(spam),random_state=123,replace=False)
+```
+
+N-2.
+
+```python
+pd.concat([sampled,spam],ignore_index=True)
+```
+
+N-3.
+
+```python
+result['Label'].map({'ham':0,'spam':1})
+```
+
+N-4.
+
+```python
+logits[:,-1,:].argmax(dim=-1)
+```
+
+N-5.
+
+```python
+(preds==y).sum().item()
+```
+
+N-6.
+
+```python
+y.numel()
+```
+
+</details>
+
+<details>
+<summary>Q15. Instruction Dataset / Prompt Formatting 정답</summary>
+
+O-1.
+
+```python
+entry['instruction']
+```
+
+O-2.
+
+```python
+'\n\n### Input:\n'+entry['input'] if entry['input'] else ''
+```
+
+O-3.
+
+```python
+format_input(entry)
+```
+
+O-4.
+
+```python
+entry['output']
+```
+
+O-5.
+
+```python
+prompt+response
+```
+
+O-6.
+
+```python
+tokenizer.encode(full_text)
+```
+
+</details>
+
+<details>
+<summary>Q16. Preference Dataset / Response Mask 정답</summary>
+
+P-1.
+
+```python
+prompt+e[key]
+```
+
+P-2.
+
+```python
+n-len(seq)
+```
+
+P-3.
+
+```python
+seq+[pad]*pad_count
+```
+
+P-4.
+
+```python
+[False]*len(prompt)+[True]*len(e[key])+[False]*pad_count
+```
+
+P-5.
+
+```python
+torch.stack(v)
+```
+
+</details>
+
+<details>
+<summary>Q17. DPO Policy / Reference Training 정답</summary>
+
+Q-1.
+
+```python
+reference.load_state_dict(policy.state_dict())
+```
+
+Q-2.
+
+```python
+p.requires_grad=False
+```
+
+Q-3.
+
+```python
+torch.optim.AdamW(policy.parameters(),lr=5e-6)
+```
+
+Q-4.
+
+```python
+compute_logprobs(policy(c),c,cm)
+```
+
+Q-5.
+
+```python
+compute_logprobs(policy(r),r,rm)
+```
+
+Q-6.
+
+```python
+torch.no_grad()
+```
+
+Q-7.
+
+```python
+compute_dpo_loss(pc,pr,rc,rr,beta)
+```
+
+Q-8.
+
+```python
+loss.backward(); optimizer.step()
+```
+
+</details>
+
 ## 복습 순서 (예상 우선순위, 공식 배점 아님)
 
-Q1 → Q3 → Q4 → Q5 → Q7 → Q2 → Q6 → Q8 → Q9 → Q10. 먼저 데이터 구성, attention, transformer 및 학습 루프를 반복한다.
+1회차: Q1 → Q3 → Q4 → Q5 → Q7 → Q8 → Q9 → Q10. 2회차: Q2 → Q6 → Q11 → Q12 → Q14 → Q15 → Q16 → Q17 → Q13. 먼저 데이터 구성, attention, transformer 및 학습 루프를 반복한다.
