@@ -1,7 +1,7 @@
 # Practice RAG — Day 1 & Day 2
 
 > RAG 예상 1문제 / 여러 하위 빈칸. 공식 출제 정보가 아닌 교안 및 강의 강조점 기반 연습 문제은행. 7개 유형 모두 출제된다는 뜻은 아님.
-> [Day 2 실습 정리](2day_practice.md)
+> [Day 2 실습 정리](RAG/2day_practice.md)
 
 ## Flow
 ```mermaid
