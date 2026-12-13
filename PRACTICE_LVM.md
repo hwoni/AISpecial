@@ -1,0 +1,507 @@
+# 꼭 외우기 — LVM 실습 4개 (AI Special 코딩시험 복습)
+
+> 기준: [01 ResNet18 CIFAR10](LVM/Workspace/01_ResNet18_CIFAR10.ipynb) · [02 ViT CIFAR10](LVM/Workspace/02_ViT_CIFAR10.ipynb) · [03 DETR](LVM/Workspace/03_DETR.ipynb) · [04 U-Net](LVM/Workspace/04_Unet.ipynb). **실제 Workspace 구현을 우선**하며, 코드마다 '암기 흐름 → 구현 → 텐서 차원 → 흔한 실수'로 정리. 일반적 개념 예시와 실제 노트북 구현을 구별한다.
+
+## 시험 1분 요약
+
+| 분류 | 모델 | 핵심 |
+|---|---|---|
+| Classification | ResNet18 | CIFAR용 conv1 3×3/stride1/padding1, maxpool Identity, FC 10, train/eval/AMP |
+| Classification | ViT | **32×32, patch 4** → 8×8=64 patches → CLS 포함 **65 tokens**, embedding **64** |
+| Detection | DETR | CNN→Encoder→Decoder(Object Query)→`pred_logits`/`pred_boxes`; 후처리, Hook |
+| Segmentation | U-Net | Down→Up, `cat(dim=1)`, `F.pad`, `BCEWithLogitsLoss`, sigmoid 후 threshold |
+
+> **이전 복습 정정:** 224×224/patch16/196 tokens/768-dim은 ViT 일반 예시일 뿐 **이 실습 설정이 아니다**. 또한 실습 ViT의 Patch Embedding은 `Conv2d`가 아닌 **`Rearrange + Linear`**, CLS 복제는 `einops.repeat`다. 실습 U-Net에는 **BatchNorm이 없으며** (Conv→ReLU)×2이다. 실습 ViT FFN 활성화 함수는 설명과 달리 **ReLU**다.
+
+---
+
+## 1. ResNet18 — Classification
+
+### 1-1. CIFAR-10 데이터 준비
+
+**암기 흐름:** 32×32 RGB 이미지 → 훈련 시 RandomCrop/Flip → ToTensor → Normalize → DataLoader. Test에는 무작위 증강 없음.
+
+```python
+import torchvision
+import torchvision.transforms as T
+from torch.utils.data import DataLoader
+
+CIFAR10_MEAN = (0.4914, 0.4822, 0.4465)
+CIFAR10_STD  = (0.2023, 0.1994, 0.2010)
+train_tfms = T.Compose([
+    T.RandomCrop(32, padding=4),
+    T.RandomHorizontalFlip(),
+    T.ToTensor(),
+    T.Normalize(CIFAR10_MEAN, CIFAR10_STD),
+])
+test_tfms = T.Compose([
+    T.ToTensor(),
+    T.Normalize(CIFAR10_MEAN, CIFAR10_STD),
+])
+train_set = torchvision.datasets.CIFAR10(root="./data", train=True, download=True, transform=train_tfms)
+test_set = torchvision.datasets.CIFAR10(root="./data", train=False, download=True, transform=test_tfms)
+train_loader = DataLoader(train_set, batch_size=256, shuffle=True)
+test_loader = DataLoader(test_set, batch_size=256, shuffle=False)
+```
+
+`RandomCrop(..., padding=4)`의 패딩은 **데이터 증강용**이다. ViT Patch Embedding 단계에서 패딩한다는 뜻이 아니다.
+
+### 1-2. ResNet18 수정 — 가장 먼저 외우기
+
+```python
+import torchvision.models as models
+import torch.nn as nn
+
+def build_resnet18_for_cifar10(num_classes=10):
+    model = models.resnet18(weights=None)
+    model.conv1 = nn.Conv2d(3, 64, kernel_size=3, stride=1, padding=1, bias=False)  # 중요
+    model.maxpool = nn.Identity()  # 중요
+    model.fc = nn.Linear(model.fc.in_features, num_classes)  # 중요: 512 → 10
+    return model
+```
+
+- 작은 32×32 CIFAR 이미지를 처음부터 과도하게 축소하지 않으려고 기존 stem의 7×7/stride2를 3×3/stride1로 변경하고 MaxPool을 제거.
+- 출력 크기 공식: `floor((N+2P-K)/S)+1`; 이 경우 `(32+2-3)/1+1=32`.
+- **Residual:** `y = F(x) + x` (shape가 다르면 projection shortcut 등으로 크기 정합). U-Net의 skip `cat`과 다름.
+- 마지막 FC 입력이 512라는 사실은 ResNet18 기본 구조 기준. `model.fc.in_features`가 더 안전.
+
+### 1-3. Train/Eval/AMP/Scalar — 복습에서 헷갈렸던 부분
+
+```python
+import torch
+criterion = nn.CrossEntropyLoss()
+optimizer = torch.optim.SGD(model.parameters(), lr=0.1, momentum=0.9, weight_decay=5e-4)
+scaler = torch.amp.GradScaler(enabled=torch.cuda.is_available())
+
+def accuracy_top1(logits, targets):
+    preds = logits.argmax(dim=1)                 # (B,10) → (B,)
+    return (preds == targets).float().mean().item()  # scalar: 숫자 하나
+
+def train_one_epoch(model, loader, optimizer, criterion):
+    model.train()
+    total_loss, total_acc, n = 0.0, 0.0, 0
+    for images, labels in loader:
+        images, labels = images.to(device), labels.to(device)
+        optimizer.zero_grad(set_to_none=True)
+        with torch.amp.autocast(device_type=device.type, enabled=torch.cuda.is_available()):
+            logits = model(images)
+            loss = criterion(logits, labels)
+        scaler.scale(loss).backward()
+        scaler.step(optimizer)
+        scaler.update()
+        bs = images.size(0)
+        total_loss += loss.item() * bs
+        total_acc += accuracy_top1(logits.detach(), labels) * bs
+        n += bs
+    return total_loss/n, total_acc/n
+```
+
+- **AMP scaler**는 작은 FP16 gradient의 underflow를 줄이는 loss scaling 도구. **scalar**는 단일 숫자이며 `loss.item()`으로 Python 숫자를 얻는다. 서로 다른 개념!
+- 순서: `zero_grad → forward → loss → scaler.scale(loss).backward → scaler.step → scaler.update` (AMP 미사용 시 `loss.backward(); optimizer.step()`).
+- `CrossEntropyLoss`에는 **raw logits**를 준다. 예측은 `logits.argmax(dim=1)`.
+- 손실/정확도 집계 시 `* bs` 뒤 `/ n` 하면 마지막 작은 배치에도 정확한 샘플 평균을 구할 수 있다.
+
+```python
+@torch.no_grad()
+def evaluate(model, loader, criterion):
+    model.eval()
+    # 각 배치 forward/loss/accuracy 계산 후 평균만 반환(역전파 없음)
+```
+
+- `model.train()`: BatchNorm의 running statistics 학습/Dropout 활성; `model.eval()`: BN running stats 사용/Dropout 비활성.
+- 학습률 변경: `CosineAnnealingLR(optimizer, T_max=epochs_to_run)`, 각 epoch 후 `scheduler.step()`.
+- `torch.save({'model': model.state_dict(), ...}, ckpt_path)` 저장 → `model.load_state_dict(ckpt['model'])` 복원.
+
+### 1-4. 시각화 및 Hook
+
+```python
+layer = get_module_by_name(model, "layer4.1.conv2")
+features = {}
+def hook(module, inputs, output):
+    features["feat"] = output.detach().cpu()
+
+h = layer.register_forward_hook(hook)
+with torch.no_grad():
+    _ = model(x_single)
+h.remove()
+feat_chw = features["feat"][0]  # (C,H,W)
+scores = feat_chw.abs().mean(dim=(1,2))
+idx = torch.topk(scores, k=16).indices
+```
+
+`register_forward_hook`: **해당 모듈이 forward를 수행한 직후** 출력 수집. `detach()`로 autograd 그래프에서 분리, `remove()`로 해제. `mean(dim=(1,2))`는 H/W 평균 → **채널별** 중요도. `Confusion Matrix`의 행=GT, 열=Prediction; `preds != labels`로 오분류 선택.
+
+---
+
+## 2. ViT — 실제 노트북의 Patch/Attention 구현
+
+### 2-1. Patch Embedding, Token Shape — 반드시 기억
+
+**실습 실제 설정:** `image_size=32, patch_size=4, channels=3, dim=64, depth=6, heads=4, dim_head=64, mlp_dim=128, num_classes=10, pool='cls'`.
+
+```python
+num_patches = (image_height // patch_height) * (image_width // patch_width)  # (32/4)^2=64
+patch_dim = cfg.channels * patch_height * patch_width  # 3*4*4=48
+
+self.to_patch_embedding = nn.Sequential(
+    Rearrange("b c (h p1) (w p2) -> b (h w) (p1 p2 c)", p1=4, p2=4),
+    nn.Linear(patch_dim, cfg.dim),  # 48 → 64
+)
+```
+
+| 단계 | Shape |
+|---|---|
+| 입력 | `(B,3,32,32)` |
+| Rearrange | `(B,64,48)` |
+| Linear | `(B,64,64)` |
+| CLS Token 연결 | `(B,65,64)` |
+| Transformer 출력 | `(B,65,64)` |
+| CLS 추출 | `(B,64)` |
+| Classification Head | `(B,10)` |
+
+**64 Patch ≠ 64개 클래스.** 두 번째 축 64는 토큰 개수, 세 번째 축 64는 임베딩 차원. CIFAR-10 클래스 수는 10. `patch_size=4`는 픽셀 4×4 한 조각이며 32÷4=8이므로 8×8=64 Patch.
+
+### 2-2. CLS + Positional Embedding — 우리가 직접 질문한 코드
+
+```python
+self.cls_token = nn.Parameter(torch.randn(1, 1, cfg.dim))
+self.pos_embedding = nn.Parameter(torch.randn(1, num_patches + 1, cfg.dim))
+
+x = self.to_patch_embedding(img)                # (B,64,64)
+b, n, _ = x.shape
+cls_tokens = repeat(self.cls_token, "1 1 d -> b 1 d", b=b)  # (B,1,64)
+x = torch.cat((cls_tokens, x), dim=1)           # (B,65,64)
+x = x + self.pos_embedding[:, :(n+1)]           # (B,65,64) + (1,65,64)
+```
+
+- CLS는 Patch마다 하나가 아닌 **이미지 한 장마다 1개**. `torch.cat(dim=1)`은 **토큰 축**을 이어붙인다.
+- `repeat`은 실습 코드의 방법. 앞서 공부한 `expand(B,-1,-1)`도 유사 결과 shape를 만들지만 여기서는 `repeat`.
+- `pos_embedding`은 Token 위치 정보, `+` 연산과 broadcasting이므로 shape 유지.
+- `nn.Parameter`는 학습 가능한 텐서.
+
+### 2-3. MHSA — 노트북과 같은 핵심 코드
+
+```python
+inner_dim = dim_head * heads                     # 64*4=256
+self.to_qkv = nn.Linear(dim, inner_dim * 3, bias=False)
+self.scale = dim_head ** -0.5
+
+qkv = self.to_qkv(x).chunk(3, dim=-1)
+q, k, v = map(lambda t: rearrange(t, "b n (h d) -> b h n d", h=self.heads), qkv)
+dots = einsum("b h i d, b h j d -> b h i j", q, k) * self.scale
+attn = dots.softmax(dim=-1)
+self.last_attn = attn.detach()
+out = einsum("b h i j, b h j d -> b h i d", attn, v)
+out = rearrange(out, "b h n d -> b n (h d)")
+out = self.to_out(out)
+```
+
+- `x: (B,65,64)` → `to_qkv: (B,65,768)` → `chunk(3):` 각 `(B,65,256)`.
+- Q/K/V 각 `(B,4,65,64)`, attention weights `(B,4,65,65)`.
+- 최종 각 head concat은 `(B,65,256)`; `to_out`이 `(B,65,64)`로 되돌림.
+- **주의: 모델 `dim=64`와 전체 head Q/K/V 차원 `heads*dim_head=256`은 다를 수 있다.** 노트북은 실제로 그렇게 설정됨.
+- `softmax(dim=-1)`는 각 Query가 보는 **Key 위치 방향**으로 확률을 정규화.
+
+### 2-4. Transformer PreNorm/Residual/Head
+
+```python
+class PreNorm(nn.Module):
+    def __init__(self, dim, fn):
+        super().__init__()
+        self.norm = nn.LayerNorm(dim)
+        self.fn = fn
+    def forward(self, x, **kwargs):
+        return self.fn(self.norm(x), **kwargs)
+
+for attn, ff in self.layers:
+    x = attn(x) + x
+    x = ff(x) + x
+
+x = x[:, 0] if self.pool == "cls" else x.mean(dim=1)
+return self.mlp_head(x)  # LayerNorm(64)→Linear(64,10)
+```
+
+실제 ViT의 `FeedForward`는 **Linear→ReLU→Dropout→Linear→Dropout**. 일반 ViT 구현에서 GELU를 쓰는 경우가 있어도 이 노트북은 ReLU.
+
+### 2-5. ViT 학습, CLS Attention 분석
+
+```python
+optimizer.zero_grad()
+output = F.log_softmax(model(data), dim=1)
+loss = F.nll_loss(output, target)
+loss.backward()
+optimizer.step()
+```
+
+`log_softmax + nll_loss`는 `CrossEntropyLoss(raw_logits, target)`와 수학적으로 대응하는 패턴이다.
+
+```python
+attn_module = model.transformer.layers[layer_idx][0].fn
+attn = attn_module.last_attn   # (B,heads,65,65)
+cls_attn = attn.mean(dim=1)[0, 0, 1:]  # (64,) CLS→64 patches
+attn_2d = cls_attn.reshape(8, 8)
+```
+
+`[0,0,1:]`: 첫 배치 / CLS Query / CLS 자기 자신을 제외한 Patch Key들. `mean(dim=1)`는 **head 평균**. 시각화 시 `F.interpolate`로 8×8을 32×32로 확대.
+
+---
+
+## 3. DETR — Object Detection (실습은 pretrained 추론·시각화)
+
+### 3-1. 전체 흐름과 출력
+
+`Image → ResNet50 Backbone → Feature Map → Transformer Encoder(Self-Attn) → Transformer Decoder(Object Queries, Cross-Attn) → Class/Box Heads`.
+
+```python
+model = torch.hub.load("facebookresearch/detr", "detr_resnet50", pretrained=True)
+model.eval()
+img = transform(im).unsqueeze(0)  # (1,3,H,W)
+outputs = model(img)
+
+logits = outputs["pred_logits"]   # (B,num_queries,num_classes+1), 마지막 no-object
+boxes  = outputs["pred_boxes"]    # (B,num_queries,4): cx,cy,w,h (normalized)
+```
+
+**노트북은 DETR을 새로 학습하거나 Hungarian Matching을 직접 구현하지 않는다.** 학습 개념은 알아두되 시험 코드 복습 우선은 **추론·필터·좌표 변환·hook**.
+
+### 3-2. Confidence 필터 + Bounding Box 환산
+
+```python
+probas = outputs["pred_logits"].softmax(-1)[0, :, :-1]  # no-object 제외
+keep = probas.max(-1).values > 0.9
+bboxes_scaled = rescale_bboxes(outputs["pred_boxes"][0, keep], im.size)
+
+def box_cxcywh_to_xyxy(x):
+    x_c, y_c, w, h = x.unbind(1)
+    b = [x_c-0.5*w, y_c-0.5*h, x_c+0.5*w, y_c+0.5*h]
+    return torch.stack(b, dim=1)
+
+def rescale_bboxes(out_bbox, size):
+    img_w, img_h = size   # PIL.size = (W,H)
+    b = box_cxcywh_to_xyxy(out_bbox)
+    return b * torch.tensor([img_w, img_h, img_w, img_h], dtype=torch.float32)
+```
+
+- `softmax(-1)`는 클래스 축. `[:, :-1]`는 마지막 **no-object** 클래스를 제외.
+- `max(-1).values`는 각 Object Query의 최고 클래스 확률, `keep`는 boolean mask.
+- 중심 좌표를 꼭짓점 좌표로 변환한 뒤, 0~1 정규화 좌표를 원래 이미지 크기의 pixel 좌표로 복원.
+- `unbind(1)`: 네 좌표 분리. `stack(dim=1)`: 네 좌표를 다시 (N,4)로 묶음.
+
+### 3-3. Forward Hook — 직접 복습한 부분
+
+```python
+conv_features, enc_attn_weights, dec_attn_weights = [], [], []
+hooks = [
+    model.backbone[-2].register_forward_hook(
+        lambda m, i, o: conv_features.append(o)
+    ),
+    model.transformer.encoder.layers[-1].self_attn.register_forward_hook(
+        lambda m, i, o: enc_attn_weights.append(o[1])
+    ),
+    model.transformer.decoder.layers[-1].multihead_attn.register_forward_hook(
+        lambda m, i, o: dec_attn_weights.append(o[1])
+    ),
+]
+outputs = model(img)
+for hook in hooks:
+    hook.remove()
+```
+
+- `backbone[-2]`: Backbone stage 출력 **Feature Map**. `conv_features[0]['0'].tensors`로 추출.
+- `encoder.layers[-1].self_attn`: 마지막 Encoder **이미지 Token↔이미지 Token** Attention.
+- `decoder.layers[-1].multihead_attn`: 마지막 Decoder **Object Query↔이미지 Token** Cross-Attention.
+- `output[1]`은 해당 `MultiheadAttention`이 반환하는 **Attention Weight** (`output[0]`은 attention 결과 특징). **hook의 `lambda m,i,o`는 module, inputs, output**.
+- `[-1]`은 마지막 레이어. `register_forward_hook`은 분석 목적, 가중치 학습/변경이 아니다.
+- 해당 공식 DETR 구현에서 일반적인 hook 결과: Encoder `(B,HW,HW)`, Decoder `(B,num_queries,HW)` (헤드 평균형).
+
+### 3-4. Attention reshape 및 해석
+
+```python
+h, w = conv_features["0"].tensors.shape[-2:]
+sattn = enc_attn_weights[0].reshape((h, w, h, w))  # (HW,HW) → (H,W,H,W)
+one_query_map = dec_attn_weights[0, idx].view(h, w)  # 특정 object query가 보는 H×W
+```
+
+Encoder의 Query와 Key는 모두 이미지 Feature Map의 위치. Decoder Cross-Attention Query는 **객체 슬롯**이고 Key는 이미지 Feature Map 위치. `h*w`는 **원본 이미지 픽셀 수가 아니라 downsample된 feature 위치 수**.
+
+---
+
+## 4. U-Net — Binary Segmentation (실습은 Synthetic Circle)
+
+### 4-1. 학습 데이터와 Loss
+
+실습 데이터는 RGB/다중클래스가 아닌 **1채널 128×128 원 이미지 + 0/1 Binary Mask**.
+
+```python
+train_dataset = SyntheticCircleDataset(length=400, image_size=128)
+val_dataset = SyntheticCircleDataset(length=100, image_size=128)
+train_loader = DataLoader(train_dataset, batch_size=8, shuffle=True)
+model = UNet(n_channels=1, n_classes=1).to(device)
+criterion = nn.BCEWithLogitsLoss()
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+```
+
+**주의:** 이 실습에서 `CrossEntropyLoss + argmax`가 아니라 **`BCEWithLogitsLoss`**. BCEWithLogitsLoss는 Sigmoid를 내부에 포함하므로 학습 `logits`에 먼저 sigmoid를 씌우지 않는다.
+
+### 4-2. DoubleConv / Down / Up
+
+```python
+class DoubleConv(nn.Module):
+    def __init__(self, in_channels, out_channels, mid_channels=None):
+        super().__init__()
+        if mid_channels is None:
+            mid_channels = out_channels
+        self.net = nn.Sequential(
+            nn.Conv2d(in_channels, mid_channels, kernel_size=3, padding=1, bias=False),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(mid_channels, out_channels, kernel_size=3, padding=1, bias=False),
+            nn.ReLU(inplace=True),
+        )
+    def forward(self, x):
+        return self.net(x)
+
+class Down(nn.Module):
+    def __init__(self, in_channels, out_channels):
+        super().__init__()
+        self.pool = nn.MaxPool2d(kernel_size=2)
+        self.conv = DoubleConv(in_channels, out_channels)
+    def forward(self, x):
+        return self.conv(self.pool(x))
+```
+
+`padding=1, kernel_size=3`로 H/W 유지. Down의 MaxPool2d(2)는 H/W를 반으로 축소. **원본 노트북 DoubleConv에는 BatchNorm이 없다.**
+
+```python
+class Up(nn.Module):
+    def __init__(self, in_channels, out_channels, bilinear=False):
+        super().__init__()
+        if bilinear:
+            self.up = nn.Upsample(scale_factor=2, mode="bilinear", align_corners=True)
+            self.conv = DoubleConv(in_channels, out_channels, mid_channels=in_channels//2)
+        else:
+            self.up = nn.ConvTranspose2d(in_channels, in_channels//2, kernel_size=2, stride=2)
+            self.conv = DoubleConv(in_channels, out_channels)
+
+    def forward(self, x1, x2):
+        x1 = self.up(x1)  # Decoder feature: 크기 복원
+        diff_y = x2.size(2) - x1.size(2)
+        diff_x = x2.size(3) - x1.size(3)
+        x1 = F.pad(x1, [diff_x//2, diff_x-diff_x//2,
+                        diff_y//2, diff_y-diff_y//2])
+        x = torch.cat([x2, x1], dim=1)  # 채널 축 concat
+        return self.conv(x)
+```
+
+- `x1`: Decoder에서 올라온 feature, `x2`: Encoder Skip.
+- `bilinear=False`가 **실습 기본값**: `ConvTranspose2d`로 크기 2배, 채널 절반.
+- `F.pad`의 리스트 순서는 **left, right, top, bottom** (해상도 정렬).
+- `cat(dim=1)`: (B,C,H,W)의 **채널 축** 결합. ViT에서의 `cat(dim=1)`은 (B,N,D)의 **토큰 축** 결합이었다!
+- ResNet Residual은 `+` (더함), U-Net Skip은 `cat` (채널 결합).
+
+### 4-3. U-Net forward 전체 뼈대
+
+```python
+self.inc   = DoubleConv(n_channels, 64)
+self.down1 = Down(64, 128)
+self.down2 = Down(128, 256)
+self.down3 = Down(256, 512)
+factor = 2 if bilinear else 1
+self.down4 = Down(512, 1024//factor)
+
+self.up1 = Up(1024, 512//factor, bilinear)
+self.up2 = Up(512, 256//factor, bilinear)
+self.up3 = Up(256, 128//factor, bilinear)
+self.up4 = Up(128, 64, bilinear)
+self.outc = nn.Conv2d(64, n_classes, kernel_size=1)
+
+def forward(self, x):
+    x1 = self.inc(x)
+    x2 = self.down1(x1)
+    x3 = self.down2(x2)
+    x4 = self.down3(x3)
+    x5 = self.down4(x4)
+    x = self.up1(x5, x4)
+    x = self.up2(x, x3)
+    x = self.up3(x, x2)
+    x = self.up4(x, x1)
+    return self.outc(x)
+```
+
+**실제 기본 모델의 Shape (B=8):**
+
+`(8,1,128,128) → x1 (8,64,128,128) → x2 (8,128,64,64) → x3 (8,256,32,32) → x4 (8,512,16,16) → x5 (8,1024,8,8) → (8,1,128,128)`.
+
+### 4-4. Train/Eval + Binary Mask
+
+```python
+def train_one_epoch(model, dataloader, optimizer, criterion, device):
+    model.train()
+    running_loss = 0.0
+    for imgs, masks in dataloader:
+        imgs, masks = imgs.to(device), masks.to(device)
+        optimizer.zero_grad()
+        logits = model(imgs)
+        loss = criterion(logits, masks)
+        loss.backward()
+        optimizer.step()
+        running_loss += loss.item() * imgs.size(0)
+    return running_loss / len(dataloader.dataset)
+
+# 평가: @torch.no_grad() + model.eval()
+logits = model(imgs)
+probs = torch.sigmoid(logits)
+preds = (probs > 0.5).float()
+```
+
+학습 `logits`는 **(B,1,H,W)**; 정답 `masks`도 동일 shape의 0/1 Float. 추론에서만 `sigmoid → >0.5`로 픽셀별 mask 생성. 다중 클래스 문제라면 보통 `CrossEntropyLoss`, 출력 `(B,K,H,W)`, `argmax(dim=1)`와 구별.
+
+---
+
+## 5. 헷갈리기 쉬운 공통 코드 비교
+
+| 코드 | 정확한 의미 |
+|---|---|
+| `torch.cat(...,dim=1)` ViT | `(B,N,D)` Token 수 증가 (64→65) |
+| `torch.cat(...,dim=1)` U-Net | `(B,C,H,W)` Channel 수 증가 |
+| `x[:,0]` ViT | 첫 번째 CLS Token 선택 `(B,D)` |
+| `argmax(dim=1)` ResNet | 클래스 로짓 최대 인덱스 `(B,)` |
+| `argmax(dim=1)` 다중분할 | 각 픽셀 최종 클래스 `(B,H,W)` |
+| `softmax(-1)[:, :, :-1]` DETR | no-object 제외한 Query별 클래스 확률 |
+| `torch.sigmoid(logits)` U-Net | 픽셀별 foreground 확률 |
+| `output[1]` DETR MHA Hook | Attention Weight |
+| `F.pad` U-Net | Skip Feature와 공간 크기 맞추기 |
+| `loss.item()` | 0차원 Tensor의 단일 값을 Python 숫자로 꺼내기 |
+| `scaler.scale(loss)` | AMP에서 역전파 수치 범위 보정 |
+| `model.eval(), torch.no_grad()` | 추론 모드 설정 / Autograd 계산 비활성화 — 서로 다른 목적 |
+
+## 6. 코딩형 예상 빈칸 12개 — 먼저 안 보고 채워보기
+
+```python
+# [ResNet] 1~3
+model.conv1 = nn.Conv2d(3, 64, kernel_size=3, stride=1, padding=1, bias=False)
+model.maxpool = nn.Identity()
+model.fc = nn.Linear(model.fc.in_features, 10)
+
+# [ViT] 4~7
+num_patches = (32 // 4) * (32 // 4)
+patch_dim = 3 * 4 * 4
+cls_tokens = repeat(self.cls_token, "1 1 d -> b 1 d", b=b)
+x = torch.cat((cls_tokens, x), dim=1)
+
+# [DETR] 8~9
+probas = outputs["pred_logits"].softmax(-1)[0, :, :-1]
+keep = probas.max(-1).values > 0.9
+
+# [U-Net] 10~12
+x1 = self.up(x1)
+x = torch.cat([x2, x1], dim=1)
+preds = (torch.sigmoid(logits) > 0.5).float()
+```
+
+**시험 복습 우선순위 (출제 확정 아님):**
+1. **ResNet 수정 + train_one_epoch**: 가장 기초적인 구현형.
+2. **ViT Patch Embedding + CLS + QKV Shape**: 앞에서 질문했던 부분, 실습 실제 숫자로 암기.
+3. **U-Net Up + Skip concat + BCEWithLogitsLoss**: 구현 빈칸으로 만들기 쉬움.
+4. **DETR 추론 + confidence/box 후처리 + Hook 위치**: 코드가 길지만 반복할 포인트는 제한적.
+
+> 마지막 점검: ResNet=**Add**, ViT=**Token+Attention**, DETR=**Query+Box**, U-Net=**Concat+Mask**.
